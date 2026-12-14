@@ -175,7 +175,7 @@ public class AltarDark extends AltarAbstract {
     public void applyStartEffects(VampirePlayer vp, Player player) {
         VampireMessages.sendLocalized(player, "altar.dark.start_ritual"); 
         FxUtil.ensure(PotionEffectType.BLINDNESS, player, getChannelingDelayTicks() + 20);
-        FxUtil.playSound(player.getLocation(), "minecraft:sound.respawn_anchor_charge", 1.0f, 0.5f);
+        FxUtil.playSound(player.getLocation(), "minecraft:block.respawn_anchor.charge", 1.0f, 0.5f);
         FxUtil.playParticle(player.getEyeLocation(), Particle.SMOKE, 10, 0.5, 0.5, 0.5, 0.01); 
     }
 

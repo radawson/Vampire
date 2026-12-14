@@ -18,6 +18,8 @@ gradle-app.setting
 
 # Package files
 *.jar
+# Re-include the wrapper after the jar rule. A negation only wins if it comes last.
+!gradle/wrapper/gradle-wrapper.jar
 *.war
 *.nar
 *.ear
