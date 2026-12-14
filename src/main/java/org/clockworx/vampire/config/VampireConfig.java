@@ -720,8 +720,10 @@ public class VampireConfig {
 
     /**
      * Renames legacy block_opacity keys in config.yml without rewriting the rest of the file.
+     * Only {@code sunlight.block_opacity} is touched. Quoted keys ({@code "CHAIN"}) count,
+     * and a modern name elsewhere in the file does not hide a custom opacity here.
      * A legacy key is replaced only when it is the whole key (CHAIN does not match CHAINMAIL).
-     * If the modern name is already present, the legacy line is removed.
+     * If the modern name is already present in this section, the legacy line is removed.
      */
     private void rewriteLegacyBlockOpacityKeys() {
         if (configFile == null || !configFile.isFile()) {
@@ -729,38 +731,94 @@ public class VampireConfig {
         }
         try {
             List<String> lines = Files.readAllLines(configFile.toPath(), StandardCharsets.UTF_8);
-            Set<String> present = new HashSet<>();
-            Pattern keyPattern = Pattern.compile("^(\\s*)([A-Za-z0-9_]+)(\\s*:\\s*)(.*)$");
-            for (String line : lines) {
-                Matcher matcher = keyPattern.matcher(line);
-                if (matcher.matches()) {
-                    present.add(matcher.group(2).toUpperCase(Locale.ROOT));
-                }
-            }
-
-            List<String> rewritten = new ArrayList<>(lines.size());
-            for (String line : lines) {
-                Matcher matcher = keyPattern.matcher(line);
-                if (!matcher.matches()) {
-                    rewritten.add(line);
-                    continue;
-                }
-                String key = matcher.group(2).toUpperCase(Locale.ROOT);
-                String modern = LEGACY_BLOCK_MATERIALS.get(key);
-                if (modern == null) {
-                    rewritten.add(line);
-                    continue;
-                }
-                if (present.contains(modern)) {
-                    continue;
-                }
-                rewritten.add(matcher.group(1) + modern + matcher.group(3) + matcher.group(4));
-                present.add(modern);
-            }
-            Files.write(configFile.toPath(), rewritten, StandardCharsets.UTF_8);
+            Files.write(configFile.toPath(), rewriteBlockOpacityLines(lines), StandardCharsets.UTF_8);
         } catch (IOException e) {
             plugin.getLogger().log(Level.WARNING, "Could not rewrite remapped block opacity keys in config.yml", e);
         }
+    }
+
+    /**
+     * @param lines the full config.yml text, one entry per line without terminators
+     * @return the same lines with legacy keys under sunlight.block_opacity renamed
+     */
+    static List<String> rewriteBlockOpacityLines(List<String> lines) {
+        Pattern keyPattern = Pattern.compile("^(\\s*)([\"']?)([A-Za-z0-9_]+)\\2(\\s*:\\s*)(.*)$");
+        int opacityStart = -1;
+        int opacityIndent = -1;
+        int opacityEnd = lines.size();
+        int sunlightIndent = -1;
+
+        for (int i = 0; i < lines.size(); i++) {
+            Matcher matcher = keyPattern.matcher(lines.get(i));
+            if (!matcher.matches()) {
+                continue;
+            }
+            int indent = matcher.group(1).length();
+            String key = matcher.group(3).toUpperCase(Locale.ROOT);
+            if (sunlightIndent < 0) {
+                if ("SUNLIGHT".equals(key)) {
+                    sunlightIndent = indent;
+                }
+                continue;
+            }
+            if (indent <= sunlightIndent) {
+                if (opacityStart >= 0) {
+                    opacityEnd = i;
+                    break;
+                }
+                sunlightIndent = "SUNLIGHT".equals(key) ? indent : -1;
+                continue;
+            }
+            if (opacityStart < 0 && "BLOCK_OPACITY".equals(key)) {
+                opacityStart = i;
+                opacityIndent = indent;
+                continue;
+            }
+            if (opacityStart >= 0 && indent <= opacityIndent) {
+                opacityEnd = i;
+                break;
+            }
+        }
+
+        if (opacityStart < 0) {
+            return new ArrayList<>(lines);
+        }
+
+        Set<String> present = new HashSet<>();
+        for (int i = opacityStart + 1; i < opacityEnd; i++) {
+            Matcher matcher = keyPattern.matcher(lines.get(i));
+            if (!matcher.matches() || matcher.group(1).length() <= opacityIndent) {
+                continue;
+            }
+            present.add(matcher.group(3).toUpperCase(Locale.ROOT));
+        }
+
+        List<String> rewritten = new ArrayList<>(lines.size());
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (i <= opacityStart || i >= opacityEnd) {
+                rewritten.add(line);
+                continue;
+            }
+            Matcher matcher = keyPattern.matcher(line);
+            if (!matcher.matches() || matcher.group(1).length() <= opacityIndent) {
+                rewritten.add(line);
+                continue;
+            }
+            String key = matcher.group(3).toUpperCase(Locale.ROOT);
+            String modern = LEGACY_BLOCK_MATERIALS.get(key);
+            if (modern == null) {
+                rewritten.add(line);
+                continue;
+            }
+            if (present.contains(modern)) {
+                continue;
+            }
+            String quote = matcher.group(2);
+            rewritten.add(matcher.group(1) + quote + modern + quote + matcher.group(4) + matcher.group(5));
+            present.add(modern);
+        }
+        return rewritten;
     }
 
     private static boolean sectionContainsIgnoreCase(ConfigurationSection section, String key) {

@@ -6,6 +6,7 @@ import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -156,20 +157,9 @@ public class LanguageConfig {
             return false;
         }
         try {
-            List<String> lines = Files.readAllLines(langFile.toPath(), StandardCharsets.UTF_8);
-            boolean replaced = false;
-            for (int i = 0; i < lines.size(); i++) {
-                String line = lines.get(i);
-                // Only the root key. Nested message keys such as "info.version" are indented.
-                if (line.startsWith("version:")) {
-                    lines.set(i, "version: " + pluginVersion);
-                    replaced = true;
-                    break;
-                }
-            }
-            if (!replaced) {
-                lines.add(0, "version: " + pluginVersion);
-            }
+            List<String> lines = withPluginVersion(
+                    Files.readAllLines(langFile.toPath(), StandardCharsets.UTF_8),
+                    pluginVersion);
             Files.write(langFile.toPath(), lines, StandardCharsets.UTF_8);
             if (langConfig != null) {
                 langConfig.set("version", pluginVersion);
@@ -179,6 +169,52 @@ public class LanguageConfig {
             plugin.getLogger().log(Level.WARNING, "Could not update the version in " + langFile.getName(), e);
             return false;
         }
+    }
+
+    /**
+     * Sets the root version key, leaving every other line alone.
+     * A missing key is inserted after a leading document-start marker so the file
+     * stays one YAML document. Putting {@code version:} above {@code ---} would make
+     * Bukkit reject the file on the next load.
+     */
+    static List<String> withPluginVersion(List<String> lines, String pluginVersion) {
+        List<String> updated = new ArrayList<>(lines);
+        for (int i = 0; i < updated.size(); i++) {
+            if (isRootVersionLine(updated.get(i))) {
+                updated.set(i, "version: " + pluginVersion);
+                return updated;
+            }
+        }
+        updated.add(indexAfterDocumentStart(updated), "version: " + pluginVersion);
+        return updated;
+    }
+
+    private static boolean isRootVersionLine(String line) {
+        if (line.startsWith(" ") || line.startsWith("\t")) {
+            return false;
+        }
+        return line.startsWith("version:")
+                || line.startsWith("\"version\":")
+                || line.startsWith("'version':");
+    }
+
+    /**
+     * Index of the first line of the document body. Comments may precede {@code ---};
+     * the marker itself is not a second document when it leads the file.
+     */
+    private static int indexAfterDocumentStart(List<String> lines) {
+        boolean seenContent = false;
+        for (int i = 0; i < lines.size(); i++) {
+            String trimmed = lines.get(i).trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            if (!seenContent && "---".equals(trimmed)) {
+                return i + 1;
+            }
+            seenContent = true;
+        }
+        return 0;
     }
 
     private boolean isPlaceholderVersion(String version) {
