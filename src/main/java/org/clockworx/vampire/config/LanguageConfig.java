@@ -5,7 +5,10 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.logging.Level;
 
@@ -109,14 +112,20 @@ public class LanguageConfig {
         String pluginVersion = plugin.getPluginMeta().getVersion();
         
         if (!pluginVersion.equals(loadedLangVersion)) {
-            plugin.getLogger().log(Level.WARNING, "*********************************************************************");
-            plugin.getLogger().log(Level.WARNING, "Your language file ('" + langFile.getName() + "') version does not match the plugin version!");
-            // Display the actual value read (or the error marker)
-            plugin.getLogger().log(Level.WARNING, "Language File Version: " + loadedLangVersion + ", Plugin Version: " + pluginVersion);
-            plugin.getLogger().log(Level.WARNING, "Messages might be missing or incorrect. Consider backing up your file,");
-            plugin.getLogger().log(Level.WARNING, "deleting it, and letting the plugin regenerate it, then merge your changes.");
-            plugin.getLogger().log(Level.WARNING, "*********************************************************************");
-            // We still load the file, but warn the user.
+            if (isPlaceholderVersion(pluginVersion)) {
+                plugin.getLogger().log(Level.WARNING, "Cannot update language file version because the plugin version is a placeholder: " + pluginVersion);
+            } else if (updateLanguageFileVersion(pluginVersion)) {
+                // Keep the user's message text. Missing keys are filled from the jar below.
+                plugin.getLogger().info("Updated language file '" + langFile.getName()
+                        + "' from version " + loadedLangVersion + " to " + pluginVersion + ".");
+            } else {
+                plugin.getLogger().log(Level.WARNING, "*********************************************************************");
+                plugin.getLogger().log(Level.WARNING, "Your language file ('" + langFile.getName() + "') version does not match the plugin version!");
+                plugin.getLogger().log(Level.WARNING, "Language File Version: " + loadedLangVersion + ", Plugin Version: " + pluginVersion);
+                plugin.getLogger().log(Level.WARNING, "Messages might be missing or incorrect. Consider backing up your file,");
+                plugin.getLogger().log(Level.WARNING, "deleting it, and letting the plugin regenerate it, then merge your changes.");
+                plugin.getLogger().log(Level.WARNING, "*********************************************************************");
+            }
         }
         
         // Load messages from the file into memory (check langConfig again)
@@ -135,6 +144,89 @@ public class LanguageConfig {
         plugin.getLogger().info("Language file loaded: " + currentLangCode + ".yml (Plugin v" + pluginVersion + ")");
     }
     
+    /**
+     * Rewrites only the version line of the language file.
+     * Custom messages and comments are left as they are. Keys that the file does not
+     * have yet are still supplied from the jar when messages are loaded.
+     *
+     * @param pluginVersion The running plugin version to write.
+     * @return true if the file was updated.
+     */
+    private boolean updateLanguageFileVersion(String pluginVersion) {
+        if (langFile == null || !langFile.isFile()) {
+            return false;
+        }
+        try {
+            List<String> lines = withPluginVersion(
+                    Files.readAllLines(langFile.toPath(), StandardCharsets.UTF_8),
+                    pluginVersion);
+            Files.write(langFile.toPath(), lines, StandardCharsets.UTF_8);
+            if (langConfig != null) {
+                langConfig.set("version", pluginVersion);
+            }
+            return true;
+        } catch (IOException e) {
+            plugin.getLogger().log(Level.WARNING, "Could not update the version in " + langFile.getName(), e);
+            return false;
+        }
+    }
+
+    /**
+     * Sets the root version key, leaving every other line alone.
+     * A missing key is inserted after a leading document-start marker so the file
+     * stays one YAML document. Putting {@code version:} above {@code ---} would make
+     * Bukkit reject the file on the next load.
+     */
+    static List<String> withPluginVersion(List<String> lines, String pluginVersion) {
+        List<String> updated = new ArrayList<>(lines);
+        for (int i = 0; i < updated.size(); i++) {
+            if (isRootVersionLine(updated.get(i))) {
+                updated.set(i, "version: " + pluginVersion);
+                return updated;
+            }
+        }
+        updated.add(indexAfterDocumentStart(updated), "version: " + pluginVersion);
+        return updated;
+    }
+
+    private static boolean isRootVersionLine(String line) {
+        if (line.startsWith(" ") || line.startsWith("\t")) {
+            return false;
+        }
+        return line.startsWith("version:")
+                || line.startsWith("\"version\":")
+                || line.startsWith("'version':");
+    }
+
+    /**
+     * Index of the first line of the document body. Comments may precede {@code ---};
+     * the marker itself is not a second document when it leads the file.
+     */
+    private static int indexAfterDocumentStart(List<String> lines) {
+        boolean seenContent = false;
+        for (int i = 0; i < lines.size(); i++) {
+            String trimmed = lines.get(i).trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            if (!seenContent && "---".equals(trimmed)) {
+                return i + 1;
+            }
+            seenContent = true;
+        }
+        return 0;
+    }
+
+    private boolean isPlaceholderVersion(String version) {
+        if (version == null || version.isEmpty()) {
+            return false;
+        }
+        return version.contains("${project.version}")
+                || version.contains("${version}")
+                || version.contains("$project.version")
+                || version.contains("$version");
+    }
+
     /**
      * Sets up the languages folder and returns the directory File object.
      *

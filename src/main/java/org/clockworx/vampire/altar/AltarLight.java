@@ -192,7 +192,7 @@ public class AltarLight extends AltarAbstract {
     public void applyStartEffects(VampirePlayer vp, Player player) {
         VampireMessages.sendLocalized(player, "altar.light.start_ritual");
         FxUtil.ensure(PotionEffectType.GLOWING, player, getChannelingDelayTicks() + 20);
-        FxUtil.playSound(player.getLocation(), "minecraft:sound.beacon.activate", 0.8f, 1.5f);
+        FxUtil.playSound(player.getLocation(), "minecraft:block.beacon.activate", 0.8f, 1.5f);
         FxUtil.playParticle(player.getEyeLocation(), Particle.END_ROD, 15, 0.5, 0.5, 0.5, 0.01);
     }
 

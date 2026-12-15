@@ -72,7 +72,7 @@ vampire:
   # Effects settings
   effects:
     vampire:
-      type: "INCREASE_DAMAGE"
+      type: "STRENGTH"
       duration: 100000
       amplifier: 1
 
@@ -87,12 +87,12 @@ vampire:
       amplifier: 0
 
     infected:
-      type: "CONFUSION"
+      type: "NAUSEA"
       duration: 100000
       amplifier: 0
 
     human:
-      type: "DAMAGE_RESISTANCE"
+      type: "RESISTANCE"
       duration: 100000
       amplifier: 0
 
@@ -318,6 +318,17 @@ sunlight:
 
     # --- Other Semi-Transparent --- 
     IRON_BARS: 0.15
+    # Chain was renamed to iron chain in 1.21.9 when copper chains were added.
+    # Existing configs that still say CHAIN are remapped to IRON_CHAIN on load.
+    IRON_CHAIN: 0.15
+    COPPER_CHAIN: 0.15
+    EXPOSED_COPPER_CHAIN: 0.15
+    WEATHERED_COPPER_CHAIN: 0.15
+    OXIDIZED_COPPER_CHAIN: 0.15
+    WAXED_COPPER_CHAIN: 0.15
+    WAXED_EXPOSED_COPPER_CHAIN: 0.15
+    WAXED_WEATHERED_COPPER_CHAIN: 0.15
+    WAXED_OXIDIZED_COPPER_CHAIN: 0.15
     END_ROD: 0.05 # Emits light, low opacity
     SCAFFOLDING: 0.1
     HONEY_BLOCK: 0.3

@@ -18,7 +18,7 @@ repositories {
 }
 
 dependencies {
-    paperweight.paperDevBundle("26.1.2.build.74-stable")
+    paperweight.paperDevBundle("26.3.build.273-stable")
     
     // Shared Clockworx data layer. Its own classes are bundled; its heavy Maven deps
     // (Hibernate/Flyway/HikariCP/JDBC) are NOT shaded (isTransitive=false) -- they are loaded
@@ -192,14 +192,20 @@ tasks {
     
     // Process resources
     processResources {
-        // Process all resource files for version expansion
-        // Note: ${project.version} will be replaced with the version value
-        filesMatching(listOf("config.yml", "plugin.yml", "paper-plugin.yml", "levels.yml", "en.yml")) {
-            // Replace ${project.version} with actual version
-            filter { line -> line.replace("\${project.version}", project.version.toString()) }
-            expand(
-                "version" to project.version
-            )
+        // Literal replacement only. languages/en.yml contains printf tokens such as
+        // %1$s, which Gradle's expand() would treat as template variables.
+        val pluginVersion = project.version.toString()
+        filesMatching(listOf(
+            "config.yml",
+            "plugin.yml",
+            "paper-plugin.yml",
+            "levels.yml",
+            "languages/*.yml"
+        )) {
+            filter { line ->
+                line.replace("\${project.version}", pluginVersion)
+                    .replace("\${version}", pluginVersion)
+            }
         }
     }
 }

@@ -2,10 +2,19 @@ package org.clockworx.vampire.config;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Level;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.bukkit.Material;
 import org.bukkit.Particle;
@@ -20,6 +29,33 @@ import org.clockworx.vampire.VampirePlugin;
 import org.clockworx.vampire.util.VampireMessages;
 
 public class VampireConfig {
+    /**
+     * Block names Minecraft has renamed. Existing configs keep the old key until load
+     * rewrites it. CHAIN became IRON_CHAIN in 1.21.9 (copper chains).
+     */
+    private static final Map<String, String> LEGACY_BLOCK_MATERIALS = Map.of(
+            "CHAIN", "IRON_CHAIN",
+            "GRASS", "SHORT_GRASS",
+            "GRASS_PATH", "DIRT_PATH"
+    );
+
+    /**
+     * Potion effect names from before the 1.20.5 registry rename.
+     * Keys are the old Bukkit enum names; values are the current namespaced ids.
+     */
+    private static final Map<String, String> LEGACY_POTION_EFFECTS = Map.of(
+            "INCREASE_DAMAGE", "strength",
+            "DAMAGE_BOOST", "strength",
+            "CONFUSION", "nausea",
+            "DAMAGE_RESISTANCE", "resistance",
+            "SLOW", "slowness",
+            "FAST_DIGGING", "haste",
+            "SLOW_DIGGING", "mining_fatigue",
+            "HARM", "instant_damage",
+            "HEAL", "instant_health",
+            "JUMP", "jump_boost"
+    );
+
     private final VampirePlugin plugin;
     private FileConfiguration config;
     private File configFile;
@@ -192,6 +228,10 @@ public class VampireConfig {
         }
         
         config = YamlConfiguration.loadConfiguration(configFile);
+
+        // Rewrite renamed block keys before the version merge so a user's CHAIN
+        // opacity is kept as IRON_CHAIN instead of being treated as an unknown material.
+        migrateLegacyBlockOpacityKeys();
         
         // Normalize version field - detect and fix placeholder versions
         String loadedConfigVersion = config.getString("version", "0.0.0");
@@ -273,7 +313,7 @@ public class VampireConfig {
     }
     
     private void loadDefaults() {
-        config.addDefault("vampire.effects.vampire.type", "INCREASE_DAMAGE");
+        config.addDefault("vampire.effects.vampire.type", "STRENGTH");
         config.addDefault("vampire.effects.vampire.duration", 100000);
         config.addDefault("vampire.effects.vampire.amplifier", 1);
         
@@ -285,11 +325,11 @@ public class VampireConfig {
         config.addDefault("vampire.effects.nightvision.duration", 100000);
         config.addDefault("vampire.effects.nightvision.amplifier", 0);
         
-        config.addDefault("vampire.effects.infected.type", "CONFUSION");
+        config.addDefault("vampire.effects.infected.type", "NAUSEA");
         config.addDefault("vampire.effects.infected.duration", 100000);
         config.addDefault("vampire.effects.infected.amplifier", 0);
         
-        config.addDefault("vampire.effects.human.type", "DAMAGE_RESISTANCE");
+        config.addDefault("vampire.effects.human.type", "RESISTANCE");
         config.addDefault("vampire.effects.human.duration", 100000);
         config.addDefault("vampire.effects.human.amplifier", 0);
         
@@ -542,24 +582,9 @@ public class VampireConfig {
             for (String key : blockSection.getKeys(false)) {
                 Material material = null; // Initialize null
                 try {
-                    String upperKey = key.toUpperCase();
-                    // Try multiple methods to match material (handles naming changes and namespace variations)
-                    // 1. Try matchMaterial with uppercase (handles minecraft: prefix automatically)
-                    material = Material.matchMaterial(upperKey);
-                    
-                    // 2. If that fails, try with minecraft: prefix explicitly
-                    if (material == null) {
-                        material = Material.matchMaterial("minecraft:" + upperKey);
-                    }
-                    
-                    // 3. If that fails, try Material.valueOf as fallback (for enum-based matching)
-                    if (material == null) {
-                        try {
-                            material = Material.valueOf(upperKey);
-                        } catch (IllegalArgumentException e) {
-                            // valueOf failed, material remains null
-                        }
-                    }
+                    String upperKey = key.toUpperCase(Locale.ROOT);
+                    String resolvedName = LEGACY_BLOCK_MATERIALS.getOrDefault(upperKey, upperKey);
+                    material = matchBlockMaterial(resolvedName);
 
                     if (material != null && material.isBlock()) {
                         double opacity = blockSection.getDouble(key);
@@ -568,15 +593,17 @@ public class VampireConfig {
                             opacity = Math.max(0.0, Math.min(1.0, opacity));
                         }
                         blockOpacity.put(material, opacity);
+                        if (!resolvedName.equals(upperKey)) {
+                            plugin.getLogger().info("[ConfigLoad][Sunlight] Remapped block_opacity " + key + " to " + material.name() + ".");
+                        }
                         // Log successful load
                         VampireMessages.debug("[ConfigLoad][Sunlight] Loaded opacity for " + material.name() + ": " + String.format("%.3f", opacity));
                         loadedCount++;
                     } else {
                         // Log failure (invalid material or not a block)
                         String suggestion = "";
-                        // Provide helpful suggestion for common issues
-                        if (upperKey.equals("CHAIN")) {
-                            suggestion = " Note: CHAIN block exists in 1.16+. If this fails, verify your server version supports this material.";
+                        if (LEGACY_BLOCK_MATERIALS.containsKey(upperKey)) {
+                            suggestion = " Note: " + upperKey + " was renamed to " + LEGACY_BLOCK_MATERIALS.get(upperKey) + ".";
                         } else if (upperKey.contains("CHAINMAIL")) {
                             suggestion = " Note: CHAINMAIL is for armor, not blocks. Use armor_base_material_opacities instead.";
                         }
@@ -644,23 +671,178 @@ public class VampireConfig {
         blockOpacity.put(Material.DIRT, 0.8);
         blockOpacity.put(Material.GLASS, 0.1);
         blockOpacity.put(Material.WATER, 0.3);
-        // Chain block (added in 1.16) - similar opacity to iron bars
-        // Try multiple methods to find the material (handles potential naming changes)
-        Material chainMaterial = Material.matchMaterial("CHAIN");
-        if (chainMaterial == null) {
-            chainMaterial = Material.matchMaterial("minecraft:chain");
+        // Chains are open blocks, similar to iron bars. Unlisted blocks default to fully opaque.
+        blockOpacity.put(Material.IRON_CHAIN, 0.15);
+        blockOpacity.put(Material.COPPER_CHAIN, 0.15);
+        blockOpacity.put(Material.EXPOSED_COPPER_CHAIN, 0.15);
+        blockOpacity.put(Material.WEATHERED_COPPER_CHAIN, 0.15);
+        blockOpacity.put(Material.OXIDIZED_COPPER_CHAIN, 0.15);
+        blockOpacity.put(Material.WAXED_COPPER_CHAIN, 0.15);
+        blockOpacity.put(Material.WAXED_EXPOSED_COPPER_CHAIN, 0.15);
+        blockOpacity.put(Material.WAXED_WEATHERED_COPPER_CHAIN, 0.15);
+        blockOpacity.put(Material.WAXED_OXIDIZED_COPPER_CHAIN, 0.15);
+    }
+
+    /**
+     * Rewrites renamed block_opacity keys in the on-disk config.
+     * The previous value is copied onto the modern name when that name is not already set,
+     * then the old key is removed so startup does not warn about it.
+     */
+    private void migrateLegacyBlockOpacityKeys() {
+        if (config == null) {
+            return;
         }
-        if (chainMaterial == null) {
-            try {
-                chainMaterial = Material.valueOf("CHAIN");
-            } catch (IllegalArgumentException e) {
-                // CHAIN not available in this version, skip it
+        ConfigurationSection blockSection = config.getConfigurationSection("sunlight.block_opacity");
+        if (blockSection == null) {
+            return;
+        }
+
+        boolean changed = false;
+        for (String key : new ArrayList<>(blockSection.getKeys(false))) {
+            String modern = LEGACY_BLOCK_MATERIALS.get(key.toUpperCase(Locale.ROOT));
+            if (modern == null || modern.equalsIgnoreCase(key)) {
+                continue;
+            }
+            if (!sectionContainsIgnoreCase(blockSection, modern)) {
+                blockSection.set(modern, blockSection.get(key));
+            }
+            blockSection.set(key, null);
+            changed = true;
+            plugin.getLogger().info("Remapped sunlight.block_opacity." + key + " to " + modern + ".");
+        }
+
+        if (!changed) {
+            return;
+        }
+        // Edit the key text in place. YamlConfiguration.save() would drop every comment.
+        rewriteLegacyBlockOpacityKeys();
+    }
+
+    /**
+     * Renames legacy block_opacity keys in config.yml without rewriting the rest of the file.
+     * Only {@code sunlight.block_opacity} is touched. Quoted keys ({@code "CHAIN"}) count,
+     * and a modern name elsewhere in the file does not hide a custom opacity here.
+     * A legacy key is replaced only when it is the whole key (CHAIN does not match CHAINMAIL).
+     * If the modern name is already present in this section, the legacy line is removed.
+     */
+    private void rewriteLegacyBlockOpacityKeys() {
+        if (configFile == null || !configFile.isFile()) {
+            return;
+        }
+        try {
+            List<String> lines = Files.readAllLines(configFile.toPath(), StandardCharsets.UTF_8);
+            Files.write(configFile.toPath(), rewriteBlockOpacityLines(lines), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            plugin.getLogger().log(Level.WARNING, "Could not rewrite remapped block opacity keys in config.yml", e);
+        }
+    }
+
+    /**
+     * @param lines the full config.yml text, one entry per line without terminators
+     * @return the same lines with legacy keys under sunlight.block_opacity renamed
+     */
+    static List<String> rewriteBlockOpacityLines(List<String> lines) {
+        Pattern keyPattern = Pattern.compile("^(\\s*)([\"']?)([A-Za-z0-9_]+)\\2(\\s*:\\s*)(.*)$");
+        int opacityStart = -1;
+        int opacityIndent = -1;
+        int opacityEnd = lines.size();
+        int sunlightIndent = -1;
+
+        for (int i = 0; i < lines.size(); i++) {
+            Matcher matcher = keyPattern.matcher(lines.get(i));
+            if (!matcher.matches()) {
+                continue;
+            }
+            int indent = matcher.group(1).length();
+            String key = matcher.group(3).toUpperCase(Locale.ROOT);
+            if (sunlightIndent < 0) {
+                if ("SUNLIGHT".equals(key)) {
+                    sunlightIndent = indent;
+                }
+                continue;
+            }
+            if (indent <= sunlightIndent) {
+                if (opacityStart >= 0) {
+                    opacityEnd = i;
+                    break;
+                }
+                sunlightIndent = "SUNLIGHT".equals(key) ? indent : -1;
+                continue;
+            }
+            if (opacityStart < 0 && "BLOCK_OPACITY".equals(key)) {
+                opacityStart = i;
+                opacityIndent = indent;
+                continue;
+            }
+            if (opacityStart >= 0 && indent <= opacityIndent) {
+                opacityEnd = i;
+                break;
             }
         }
-        if (chainMaterial != null && chainMaterial.isBlock()) {
-            blockOpacity.put(chainMaterial, 0.15);
+
+        if (opacityStart < 0) {
+            return new ArrayList<>(lines);
         }
-        // Add more defaults if needed
+
+        Set<String> present = new HashSet<>();
+        for (int i = opacityStart + 1; i < opacityEnd; i++) {
+            Matcher matcher = keyPattern.matcher(lines.get(i));
+            if (!matcher.matches() || matcher.group(1).length() <= opacityIndent) {
+                continue;
+            }
+            present.add(matcher.group(3).toUpperCase(Locale.ROOT));
+        }
+
+        List<String> rewritten = new ArrayList<>(lines.size());
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (i <= opacityStart || i >= opacityEnd) {
+                rewritten.add(line);
+                continue;
+            }
+            Matcher matcher = keyPattern.matcher(line);
+            if (!matcher.matches() || matcher.group(1).length() <= opacityIndent) {
+                rewritten.add(line);
+                continue;
+            }
+            String key = matcher.group(3).toUpperCase(Locale.ROOT);
+            String modern = LEGACY_BLOCK_MATERIALS.get(key);
+            if (modern == null) {
+                rewritten.add(line);
+                continue;
+            }
+            if (present.contains(modern)) {
+                continue;
+            }
+            String quote = matcher.group(2);
+            rewritten.add(matcher.group(1) + quote + modern + quote + matcher.group(4) + matcher.group(5));
+            present.add(modern);
+        }
+        return rewritten;
+    }
+
+    private static boolean sectionContainsIgnoreCase(ConfigurationSection section, String key) {
+        for (String existing : section.getKeys(false)) {
+            if (existing.equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Material matchBlockMaterial(String name) {
+        Material material = Material.matchMaterial(name);
+        if (material == null) {
+            material = Material.matchMaterial("minecraft:" + name);
+        }
+        if (material == null) {
+            try {
+                material = Material.valueOf(name);
+            } catch (IllegalArgumentException ignored) {
+                // Unknown material name.
+            }
+        }
+        return material;
     }
 
     private void setDefaultArmorMaterialOpacities() {
@@ -895,8 +1077,19 @@ public class VampireConfig {
     }
     
     private PotionEffect createEffect(String path) {
-        String effectName = config.getString(path + ".type").toLowerCase();
-        PotionEffectType type = Registry.POTION_EFFECT_TYPE.get(org.bukkit.NamespacedKey.minecraft(effectName));
+        String effectName = config.getString(path + ".type");
+        if (effectName == null || effectName.isEmpty()) {
+            plugin.getLogger().warning("Missing potion effect type at " + path);
+            return null;
+        }
+        String registryName = LEGACY_POTION_EFFECTS.getOrDefault(
+                effectName.toUpperCase(Locale.ROOT),
+                effectName.toLowerCase(Locale.ROOT));
+        PotionEffectType type = Registry.POTION_EFFECT_TYPE.get(org.bukkit.NamespacedKey.minecraft(registryName));
+        if (type == null) {
+            plugin.getLogger().warning("Unknown potion effect '" + effectName + "' at " + path);
+            return null;
+        }
         int duration = config.getInt(path + ".duration");
         int amplifier = config.getInt(path + ".amplifier");
         return new PotionEffect(type, duration, amplifier);
